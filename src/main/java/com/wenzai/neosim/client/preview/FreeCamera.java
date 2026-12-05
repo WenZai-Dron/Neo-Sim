@@ -1,10 +1,12 @@
 package com.wenzai.neosim.client.preview;
 
+import com.wenzai.neosim.compat.tweakeroo.TweakerooFreeCamera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
-// 开启创造飞行，退出时传送回原位
+// 建筑预览的「灵魂出窍」：已装 Tweakerge 时交给它的 Free Camera；
+// 未装时退回自带的创造飞行视角（开启飞行 + 无敌，退出时传送回原位）
 public class FreeCamera
 {
 	// 工具类：只有静态成员，禁止实例化
@@ -18,6 +20,9 @@ public class FreeCamera
 	private static Object hudListener;
 	private static boolean active;
 
+	// 本次灵魂出窍是否已交给 Tweakerge 的 Free Camera
+	private static boolean delegated;
+
 	public static boolean isActive()
 	{
 		return active;
@@ -27,6 +32,15 @@ public class FreeCamera
 	{
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.player == null) return;
+
+		// 已装 Tweakerge：灵魂出窍直接切到它的 Free Camera（纯反射；未装时返回 false，走下面的自带视角）
+		if (TweakerooFreeCamera.enter())
+		{
+			delegated = true;
+			registerHudListener();
+			active = true;
+			return;
+		}
 
 		savedPos = mc.player.position();
 		savedYaw = mc.player.getYRot();
@@ -42,16 +56,7 @@ public class FreeCamera
 		mc.player.getAbilities().invulnerable = true;
 		mc.player.onUpdateAbilities();
 
-		// 注册HUD隐藏
-		hudListener = new Object()
-		{
-			@net.neoforged.bus.api.SubscribeEvent
-			public void onHud(net.neoforged.neoforge.client.event.RenderGuiEvent.Pre e)
-			{
-				FreeCamera.onRenderHud(e);
-			}
-		};
-		net.neoforged.neoforge.common.NeoForge.EVENT_BUS.register(hudListener);
+		registerHudListener();
 
 		active = true;
 	}
@@ -59,6 +64,16 @@ public class FreeCamera
 	public static void exit()
 	{
 		if (!active) return;
+
+		// 交给 Tweakerge 的那份：关掉它的 Free Camera，玩家本体没动过，不需要回传位置
+		if (delegated)
+		{
+			TweakerooFreeCamera.exit();
+			delegated = false;
+			unregisterHudListener();
+			active = false;
+			return;
+		}
 
 		Minecraft mc = Minecraft.getInstance();
 		if (mc.player == null) return;
@@ -105,13 +120,32 @@ public class FreeCamera
 					savedPos.x, savedPos.y, savedPos.z, savedYaw, savedPitch, true));
 		}
 
+		unregisterHudListener();
+		savedPos = null;
+		active = false;
+	}
+
+	// 注册HUD隐藏
+	private static void registerHudListener()
+	{
+		hudListener = new Object()
+		{
+			@net.neoforged.bus.api.SubscribeEvent
+			public void onHud(net.neoforged.neoforge.client.event.RenderGuiEvent.Pre e)
+			{
+				FreeCamera.onRenderHud(e);
+			}
+		};
+		net.neoforged.neoforge.common.NeoForge.EVENT_BUS.register(hudListener);
+	}
+
+	private static void unregisterHudListener()
+	{
 		if (hudListener != null)
 		{
 			net.neoforged.neoforge.common.NeoForge.EVENT_BUS.unregister(hudListener);
 			hudListener = null;
 		}
-		savedPos = null;
-		active = false;
 	}
 
 	// 隐藏HUD
