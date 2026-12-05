@@ -4,6 +4,7 @@ import com.mojang.logging.LogUtils;
 import com.wenzai.neosim.block.MarkerManager;
 import com.wenzai.neosim.block.ModBlocks;
 import com.wenzai.neosim.client.gui.HUD;
+import com.wenzai.neosim.compat.optimization.OptimizationCompat;
 import com.wenzai.neosim.compat.sable.PhysicsAdapterRegistry;
 import com.wenzai.neosim.container.ContainerFinder;
 import com.wenzai.neosim.life.LifeSystem;
@@ -491,6 +492,9 @@ public class NeoSim
 
 	private void commonSetup(FMLCommonSetupEvent event)
 	{
+		// 优化模组兼容报告：只检测、不加载对方代码，启动日志里留一份同装清单
+		OptimizationCompat.logReport();
+
 		LOGGER.info("NeoSim-Config: initialCredit={}", Config.INITIAL_CREDIT.get());
 		LOGGER.info("NeoSim-Config: maxPopulation={}", Config.MAX_POPULATION.get());
 
