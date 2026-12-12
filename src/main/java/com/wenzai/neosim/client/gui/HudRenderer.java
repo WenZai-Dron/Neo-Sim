@@ -11,6 +11,8 @@ import net.minecraft.client.gui.GuiGraphics;
 import java.util.ArrayList;
 import java.util.List;
 
+import javax.annotation.Nullable;
+
 // HUD 的行内容与排版只在这里实现一次：HUD 与世界之间只有这一条绘制路径，
 // 免得出现"设置里改了位置、世界里的 HUD 没跟着动"的两处实现漂移
 public final class HudRenderer
@@ -70,6 +72,32 @@ public final class HudRenderer
 		}
 
 		return new int[] { blockSizeW, lines.isEmpty() ? 0 : lines.size() * lineSizeH - hud.lineSpacing };
+	}
+
+	// HUD 在屏幕上的矩形 {左上x, 左上y, 宽, 高}（已乘缩放）；HUD 关掉或没有可显示的行时返回 null
+	// 与 draw 同一套锚点算法（areaStart=0、areaSize=整屏）：设置页拖出来的位置就是世界里的位置
+	@Nullable
+	public static float[] bounds(Font font, UiSettings.Hud hud, List<String> lines,
+			int screenWidth, int screenHeight)
+	{
+		if (hud == null || !hud.enabled || lines.isEmpty()) return null;
+
+		float scale = (float) hud.scale;
+		int[] size = blockSize(font, hud, lines);
+		float blockSizeW = size[0] * scale;
+		float blockSizeH = size[1] * scale;
+
+		float posX = align(horizontal(hud.anchor), 0, screenWidth, blockSizeW, hud.offsetX);
+		float posY = align(vertical(hud.anchor), 0, screenHeight, blockSizeH, hud.offsetY);
+		return new float[] { posX, posY, blockSizeW, blockSizeH };
+	}
+
+	// 鼠标是否落在 HUD 矩形里：拖动层接管点击、拖框高亮共用这一份判定
+	public static boolean contains(float[] rect, double mouseX, double mouseY)
+	{
+		return rect != null
+				&& mouseX >= rect[0] && mouseX <= rect[0] + rect[2]
+				&& mouseY >= rect[1] && mouseY <= rect[1] + rect[3];
 	}
 
 	// 世界 HUD：整屏区域内按设置绘制

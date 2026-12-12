@@ -196,8 +196,6 @@ public class LangZhCn extends LanguageProvider
 		add("gui.neosim.ui.status.crowded","窗口太矮，部分设置没显示：把窗口拉高或降低 GUI 缩放");
 		add("gui.neosim.ui.on","开");
 		add("gui.neosim.ui.off","关");
-		add("gui.neosim.ui.row.anchor","位置");
-		add("gui.neosim.ui.row.offset","偏移");
 		add("gui.neosim.ui.row.scale","大小");
 		add("gui.neosim.ui.row.color","文字颜色");
 		add("gui.neosim.ui.row.layout","排版");
@@ -207,15 +205,6 @@ public class LangZhCn extends LanguageProvider
 		add("gui.neosim.ui.row.mix","方块纹理显示度");
 		add("gui.neosim.ui.layout.single","单行");
 		add("gui.neosim.ui.layout.multi","多行");
-		add("gui.neosim.ui.anchor.top_left","左上");
-		add("gui.neosim.ui.anchor.top_center","上中");
-		add("gui.neosim.ui.anchor.top_right","右上");
-		add("gui.neosim.ui.anchor.middle_left","左中");
-		add("gui.neosim.ui.anchor.middle_center","正中");
-		add("gui.neosim.ui.anchor.middle_right","右中");
-		add("gui.neosim.ui.anchor.bottom_left","左下");
-		add("gui.neosim.ui.anchor.bottom_center","下中");
-		add("gui.neosim.ui.anchor.bottom_right","右下");
 		add("gui.neosim.ui.separator.0","短横 (“ - ”)");
 		add("gui.neosim.ui.separator.1","竖线 (“ | ”)");
 		add("gui.neosim.ui.separator.2","空格");
@@ -228,6 +217,7 @@ public class LangZhCn extends LanguageProvider
 		add("gui.neosim.ui.field.credit","资金");
 		add("gui.neosim.ui.field.mode","模式");
 		add("gui.neosim.ui.preview.hint2","纹理显示度越低，树叶这类镂空方块越接近实心");
+		add("gui.neosim.ui.preview.empty","没有可预览的内容");
 		add("gui.neosim.ui.save","保存");
 		add("gui.neosim.ui.reload","重载");
 		add("gui.neosim.ui.reset.page","重置");

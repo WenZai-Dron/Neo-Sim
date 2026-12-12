@@ -31,7 +31,7 @@ public final class UiSettings
 	public static final String[] FIELD_KEYS =
 			{ "city", "time", "weekday", "day", "population", "credit", "mode" };
 
-	// 九宫格锚点（顺序即 GUI 循环按钮的顺序）
+	// 九宫格锚点：解析文件时只认这一组，认不出来的一律按默认左上处理
 	public static final String[] ANCHORS =
 			{ "top_left", "top_center", "top_right", "middle_left", "middle_center", "middle_right",
 					"bottom_left", "bottom_center", "bottom_right" };
@@ -54,7 +54,7 @@ public final class UiSettings
 	{
 	}
 
-	// ---- 读写 ----
+	// 读写
 
 	// 玩家名（登录名 / 离线名），文件内 "player" 字段与注释都用它
 	public static String rawPlayerName()
@@ -235,7 +235,7 @@ public final class UiSettings
 		}
 	}
 
-	// ---- 当前设置 ----
+	// 当前设置
 
 	public static Hud hud()
 	{
@@ -258,11 +258,27 @@ public final class UiSettings
 		revision++;
 	}
 
-	// ---- 重置（三级：单项由 GUI 直接写默认值，这里管整段） ----
+	// 重置（三级：单项由 GUI 直接写默认值，这里管一页）
 
-	public static void resetHud()
+	// 外观页：只把外观项恢复默认，字段顺序与开关（内容页）原样保留
+	public static void resetHudAppearance()
 	{
-		hud = Hud.defaults();
+		Hud d = Hud.defaults();
+		d.fields.clear();
+		d.fields.addAll(hud.fields);
+		hud = d;
+		hudDirty = true;
+		touch();
+	}
+
+	// 内容页：只把字段表（顺序 + 开关）与排版恢复默认，外观项原样保留
+	public static void resetHudContent()
+	{
+		Hud d = Hud.defaults();
+		hud.fields.clear();
+		hud.fields.addAll(d.fields);
+		hud.multiLine = d.multiLine;
+		hud.separator = d.separator;
 		hudDirty = true;
 		touch();
 	}
@@ -274,7 +290,7 @@ public final class UiSettings
 		touch();
 	}
 
-	// ---- 小工具（GUI 与解析共用） ----
+	// 小工具（GUI 与解析共用）
 
 	// 颜色 → "#RRGGBB"（不带 alpha，编辑框里就写这个）
 	public static String rgbHex(int argb)
@@ -330,7 +346,7 @@ public final class UiSettings
 		return net.minecraft.network.chat.Component.translatable("gui.neosim.ui.field." + key).getString();
 	}
 
-	// ---- 解析工具：全部按"读不出来就回落默认"工作 ----
+	// 解析工具：全部按"读不出来就回落默认"工作
 
 	private static boolean bool(JsonObject o, String key, boolean fallback)
 	{
@@ -402,7 +418,7 @@ public final class UiSettings
 		return parsed != null ? parsed : fallback;
 	}
 
-	// ---- HUD 设置 ----
+	// HUD 设置
 
 	public static final class Hud
 	{
@@ -518,19 +534,30 @@ public final class UiSettings
 			return o;
 		}
 
-		// 锚点循环（GUI 按钮）
-		public void cycleAnchor(int step)
+		// 复制一份：预览要按「左上 + 偏移 0」另画，不能动玩家手里这份
+		public Hud copy()
 		{
-			int index = 0;
-			for (int i = 0; i < ANCHORS.length; i++)
+			Hud h = new Hud();
+			h.enabled = enabled;
+			h.anchor = anchor;
+			h.offsetX = offsetX;
+			h.offsetY = offsetY;
+			h.scale = scale;
+			h.lineSpacing = lineSpacing;
+			h.multiLine = multiLine;
+			h.separator = separator;
+			h.color = color;
+			h.shadow = shadow;
+			h.background = background;
+			h.backgroundColor = backgroundColor;
+			h.backgroundAlpha = backgroundAlpha;
+			h.backgroundPadding = backgroundPadding;
+
+			for (Field f : fields)
 			{
-				if (ANCHORS[i].equals(anchor))
-				{
-					index = i;
-					break;
-				}
+				h.fields.add(new Field(f.key, f.enabled));
 			}
-			anchor = ANCHORS[Math.floorMod(index + step, ANCHORS.length)];
+			return h;
 		}
 
 		// 分隔符循环（GUI 按钮）
@@ -547,15 +574,6 @@ public final class UiSettings
 			}
 			separator = SEPARATORS[(index + 1) % SEPARATORS.length];
 		}
-
-		// 字段上移 / 下移（数组顺序即显示顺序）
-		public void moveField(int index, int step)
-		{
-			int target = index + step;
-			if (index < 0 || index >= fields.size() || target < 0 || target >= fields.size()) return;
-			Field f = fields.remove(index);
-			fields.add(target, f);
-		}
 	}
 
 	// HUD 的一个信息字段：key 见 FIELD_KEYS
@@ -571,7 +589,7 @@ public final class UiSettings
 		}
 	}
 
-	// ---- 投影预览设置 ----
+	// 投影预览设置
 
 	public static final class Preview
 	{
@@ -626,12 +644,6 @@ public final class UiSettings
 			if (SEPARATORS[i].equals(separator)) return "gui.neosim.ui.separator." + i;
 		}
 		return "gui.neosim.ui.separator.0";
-	}
-
-	// 锚点显示名
-	public static String anchorKey(String anchor)
-	{
-		return "gui.neosim.ui.anchor." + anchorOf(anchor, ANCHORS[0]);
 	}
 
 	// 配色预设循环：返回下一组预设里的颜色（当前色不在预设表里就从第一个开始）

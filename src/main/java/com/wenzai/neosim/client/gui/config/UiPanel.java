@@ -1,5 +1,6 @@
 package com.wenzai.neosim.client.gui.config;
 
+import com.wenzai.neosim.client.gui.HudRenderer;
 import com.wenzai.neosim.client.ui.UiSettings;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -8,7 +9,9 @@ import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
@@ -18,11 +21,10 @@ import java.util.function.Consumer;
 import java.util.function.DoubleConsumer;
 import java.util.function.Function;
 import java.util.function.IntSupplier;
-import java.util.function.Supplier;
 
 // 「界面」页（城市信息 GUI → 配置 → 界面）：HUD 与世界投影的个人外观设置
 // 一人一份文件 NeoSim/Json/ui/<玩家名>.json；控件直接改内存里的 UiSettings，按「保存」才落盘
-// 布局：子标签（HUD 外观 / HUD 内容 / 投影预览）→ 设置行（名称 + 控件 + 值）→ 底部保存 / 重载 / 重置
+// 布局：子标签（HUD 外观 / HUD 内容 / 投影预览）→ 设置行（名称 + 控件 / 字段列表 / 实时预览）→ 底部保存 / 重载 / 重置
 public class UiPanel
 {
 	private static final String P = "gui.neosim.ui.";
@@ -39,13 +41,21 @@ public class UiPanel
 	private static final int PAGE_CONTENT = 1;
 	private static final int PAGE_PREVIEW = 2;
 
+	// 子标签个数：重置确认按页各记一份，页与页不互相取消
+	private static final int PAGE_COUNT = PAGE_PREVIEW + 1;
+
 	// 每页行数上限：行高按窗口高度自适应（见 computeLayout），保证再多一行也不会压到底部按钮
-	private static final int APPEARANCE_ROWS = 7;
-	private static final int CONTENT_ROWS = 5;
+	private static final int APPEARANCE_ROWS = 5;
+
+	// 内容页是「1 行排版 + 一字段一行」，字段数见 UiSettings.FIELD_KEYS
+	private static final int CONTENT_ROWS = 8;
 	private static final int PREVIEW_ROWS = 3;
 
 	// 开关按钮宽度（HUD显示 / 阴影显示 两行）
 	private static final int TOGGLE_W = 70;
+
+	// 内容页字段拖动阈值（像素）：超过才算拖动，否则松手仍按一次普通点击处理
+	private static final int DRAG_THRESHOLD = 3;
 
 	// 行高上下限：太矮看不清，太高又会把页面撑出可用高度
 	private static final int ROW_H_MAX = 16;
@@ -59,10 +69,9 @@ public class UiPanel
 			new ItemStack(Items.STONE), new ItemStack(Items.OAK_PLANKS),
 			new ItemStack(Items.GLASS), new ItemStack(Items.STONE_BRICKS) };
 
-	// 一行设置：名称（画在左列）+ 控件（build 时摆好）+ 值文本（画在控件右边）
+	// 一行设置：行名画在左列（控件在 build 时已经摆好）
 	// labelColor 非空时行名用这个颜色画（颜色行：行名本身就是颜色预览）
-	private record Row(String labelKey, List<? extends AbstractWidget> controls, Supplier<String> value, int posY,
-					   IntSupplier labelColor)
+	private record Row(String labelKey, int posY, IntSupplier labelColor)
 	{
 	}
 
@@ -83,9 +92,22 @@ public class UiPanel
 	// 窗口太矮导致有设置行没排下：状态行改成提示"调高窗口/降低 GUI 缩放"
 	private boolean crowded;
 
-	// 重置确认：待确认的动作与过期时间
-	private String confirmAction = "";
-	private long confirmUntil;
+	// 外观页：拖动 HUD 本体改位置
+	// 按下点相对 HUD 左上角的偏移 + 按下瞬间的锚点基准（posX = 基准 + 偏移），拖动期间两者都固定
+	private boolean hudDragging;
+	private double hudGrabOffsetX;
+	private double hudGrabOffsetY;
+	private float hudBaseX;
+	private float hudBaseY;
+
+	// 内容页：字段拖动排序
+	// 拖动中的源下标与落点下标（-1 表示没在拖），落点线按这两个算
+	private int dragFrom = -1;
+	private int dragTo = -1;
+
+	// 重置确认：待确认的动作与过期时间，每个子页一格（索引 = page，null = 这一页没有待确认）
+	private final String[] confirmAction = new String[PAGE_COUNT];
+	private final long[] confirmUntil = new long[PAGE_COUNT];
 
 	// 保存按钮：滑块 / 输入框这类改完不重建控件的操作，必须直接把它点亮（见 markDirty）
 	private Button saveButton;
@@ -94,7 +116,7 @@ public class UiPanel
 	private String hudColorDraft = "";
 	private String tintDraft = "";
 
-	// ---- 对外接口 ----
+	// 对外接口
 
 	public void build(ConfigPanel.Host host)
 	{
@@ -103,6 +125,12 @@ public class UiPanel
 		rows.clear();
 		crowded = false;
 		saveButton = null;
+
+		// 拖动状态不带过重建：拖到一半被打断（切页 / ESC / 丢焦点）时落点线和拖动框不能挂在半路
+		hudDragging = false;
+		dragFrom = -1;
+		dragTo = -1;
+
 		computeLayout();
 
 		// 每次重建都从当前设置刷新草稿，保证输入框显示的是最新颜色
@@ -125,6 +153,13 @@ public class UiPanel
 		}
 
 		buildActionRow(host);
+
+		// 拖动层最后 add：它只吃 HUD 矩形内的点击，排最后才会让按钮 / 输入框先拿到点击
+		if (page == PAGE_APPEARANCE)
+		{
+			addHudDragLayer(host);
+		}
+
 		building = false;
 	}
 
@@ -133,10 +168,10 @@ public class UiPanel
 		int screenWidth = Minecraft.getInstance().getWindow().getGuiScaledWidth();
 		int screenHeight = Minecraft.getInstance().getWindow().getGuiScaledHeight();
 
-		// 重置确认过期：把按钮文案还原（每帧一次纯数值比较）
-		if (!confirmAction.isEmpty() && System.currentTimeMillis() > confirmUntil)
+		// 重置确认过期：把按钮文案还原（每帧一次纯数值比较，只看当前页那一格）
+		if (confirmAction[page] != null && System.currentTimeMillis() > confirmUntil[page])
 		{
-			confirmAction = "";
+			confirmAction[page] = null;
 			rebuild();
 		}
 
@@ -144,12 +179,27 @@ public class UiPanel
 		{
 			drawProjectionSample(gfx);
 		}
+		else if (page == PAGE_CONTENT)
+		{
+			drawContentPreview(gfx, screenWidth);
+		}
 
-		drawRows(gfx, screenWidth);
+		drawRows(gfx);
 		drawStatus(gfx, screenWidth, screenHeight);
+
+		// 外观页的 HUD 与拖动框、内容页的落点线都放在最后画：
+		// 面板文字是在控件之后画的，放这里才压得住原版按钮
+		if (page == PAGE_APPEARANCE)
+		{
+			drawHudBox(gfx, mouseX, mouseY, screenWidth, screenHeight);
+		}
+		else if (page == PAGE_CONTENT)
+		{
+			drawFieldDrag(gfx, screenWidth);
+		}
 	}
 
-	// ---- build 分块 ----
+	// build 分块
 
 	// 三个子标签：外观 / 内容 / 投影；每页的行数都控制在"任意窗口高度都排得下"的范围里
 	private void buildTabRow(ConfigPanel.Host host)
@@ -176,7 +226,8 @@ public class UiPanel
 		return button;
 	}
 
-	// 外观页（6 行）：显示开关与文字外观 / 位置 / 偏移 / 大小
+	// 外观页（5 行）：HUD 总开关 / 文字阴影 / 文字颜色 / 阴影与背景 / 大小
+	// 位置靠直接拖 HUD 本体（见 addHudDragLayer）：拖动只改偏移，锚点仍决定从哪条边算起
 	private void buildAppearancePage(ConfigPanel.Host host)
 	{
 		UiSettings.Hud hud = UiSettings.hud();
@@ -187,7 +238,7 @@ public class UiPanel
 				{
 					hud.enabled = !hud.enabled;
 					markDirty();
-				})), null);
+				})));
 
 		// 1 文字阴影
 		addRow(1, "shadow", List.of(button(CTRL_X, rowY(1), TOGGLE_W,
@@ -195,7 +246,7 @@ public class UiPanel
 				{
 					hud.shadow = !hud.shadow;
 					markDirty();
-				})), null);
+				})));
 
 		// 2 文字颜色：十六进制输入 + 原版样式的「预设」按钮；行名本身用当前颜色画（见 drawRows）
 		EditBox colorBox = colorField(2, hudColorDraft, text ->
@@ -214,7 +265,7 @@ public class UiPanel
 					hudColorDraft = UiSettings.rgbHex(hud.color);
 					markDirty();
 				}));
-		addRow(2, "color", colorControls, null, () -> hud.color);
+		addRow(2, "color", colorControls, () -> hud.color);
 
 		// 3 背景板 + 背景不透明度
 		List<AbstractWidget> blockControls = new ArrayList<>();
@@ -230,35 +281,92 @@ public class UiPanel
 					markDirty();
 				},
 				v -> Component.literal(Math.round(v / 255.0D * 100.0D) + "%")));
-		addRow(3, "block", blockControls, null);
+		addRow(3, "block", blockControls);
 
-		// 4 位置：九宫格锚点循环
-		addRow(4, "anchor", List.of(button(CTRL_X, rowY(4), 130,
-				Component.translatable(UiSettings.anchorKey(hud.anchor)), () ->
-				{
-					hud.cycleAnchor(1);
-					markDirty();
-				})), null);
-
-		// 5 偏移：X / Y 各一对步进（像素级微调），数值画在 Y+ 右边
-		List<AbstractWidget> offsets = new ArrayList<>();
-		int offsetPosX = stepButton(offsets, CTRL_X, 5, "X-", () -> hud.offsetX -= 10);
-		offsetPosX = stepButton(offsets, offsetPosX, 5, "X+", () -> hud.offsetX += 10);
-		offsetPosX = stepButton(offsets, offsetPosX, 5, "Y-", () -> hud.offsetY -= 10);
-		stepButton(offsets, offsetPosX, 5, "Y+", () -> hud.offsetY += 10);
-		addRow(5, "offset", offsets, () -> hud.offsetX + ", " + hud.offsetY);
-
-		// 6 大小
-		addRow(6, "scale", List.of(new Slider(CTRL_X, rowY(6), 160, ctrlHeight(), 0.3D, 2.0D, 0.05D, hud.scale,
+		// 4 大小
+		addRow(4, "scale", List.of(new Slider(CTRL_X, rowY(4), 160, ctrlHeight(), 0.3D, 2.0D, 0.05D, hud.scale,
 				v ->
 				{
 					hud.scale = v;
 					markDirty();
 				},
-				v -> Component.literal(String.format("%.2fx", v)))), null);
+				v -> Component.literal(String.format("%.2fx", v)))));
 	}
 
-	// 内容页（5 行）：排版 + 8 个信息字段的开关与顺序
+	// 外观页的拖动层：一块全屏透明控件，只有按在 HUD 矩形里才接管鼠标（改偏移），
+	// 别处的点击一律返回 false 交回下层按钮 / 输入框
+	private void addHudDragLayer(ConfigPanel.Host host)
+	{
+		Minecraft mc = Minecraft.getInstance();
+		int screenWidth = host.width();
+		int screenHeight = host.height();
+
+		host.add(new AbstractWidget(0, 0, screenWidth, screenHeight, Component.empty())
+		{
+			@Override
+			protected void renderWidget(GuiGraphics gfx, int mouseX, int mouseY, float partialTick)
+			{
+				// 这块只负责吃鼠标：HUD 与拖动框在 render 里最后画（见 drawHudBox），才盖得住面板文字
+			}
+
+			@Override
+			protected void updateWidgetNarration(NarrationElementOutput narrationElementOutput)
+			{
+			}
+
+			@Override
+			public boolean mouseClicked(double mouseX, double mouseY, int button)
+			{
+				if (button != 0) return false;
+
+				UiSettings.Hud hud = UiSettings.hud();
+				List<String> lines = HudRenderer.lines(mc, hud);
+				float[] bounds = HudRenderer.bounds(mc.font, hud, lines, screenWidth, screenHeight);
+				if (bounds == null) return false;
+
+				// 全屏层只接管 HUD 矩形内的点击，其余原样放行
+				if (!HudRenderer.contains(bounds, mouseX, mouseY)) return false;
+
+				hudDragging = true;
+				hudGrabOffsetX = mouseX - bounds[0];
+				hudGrabOffsetY = mouseY - bounds[1];
+
+				// 锚点基准固定：posX = 基准 + 偏移，拖动期间锚点与 HUD 尺寸视为不变
+				hudBaseX = bounds[0] - hud.offsetX;
+				hudBaseY = bounds[1] - hud.offsetY;
+				return true;
+			}
+
+			@Override
+			public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY)
+			{
+				if (!hudDragging || button != 0) return false;
+
+				UiSettings.Hud hud = UiSettings.hud();
+				int newPosX = Mth.clamp((int) Math.round(mouseX - hudGrabOffsetX), 0, screenWidth - 4);
+				int newPosY = Mth.clamp((int) Math.round(mouseY - hudGrabOffsetY), 0, screenHeight - 4);
+
+				hud.offsetX = newPosX - (int) hudBaseX;
+				hud.offsetY = newPosY - (int) hudBaseY;
+
+				// 拖动中只改内存，绝不重建控件：重建会换掉正在收 drag 的这个控件，拖动立刻断
+				markDirty();
+				return true;
+			}
+
+			@Override
+			public boolean mouseReleased(double mouseX, double mouseY, int button)
+			{
+				if (!hudDragging || button != 0) return false;
+
+				hudDragging = false;
+				rebuildLater();
+				return true;
+			}
+		});
+	}
+
+	// 内容页：排版行 + 左列可拖动排序的字段列表 + 右列实时预览（预览画在 render 里，见 drawContentPreview）
 	private void buildContentPage(ConfigPanel.Host host)
 	{
 		UiSettings.Hud hud = UiSettings.hud();
@@ -277,51 +385,42 @@ public class UiPanel
 					hud.cycleSeparator();
 					markDirty();
 				}));
-		addRow(0, "layout", layoutControls, null);
+		addRow(0, "layout", layoutControls);
 
-		buildFieldGrid(host);
+		buildFieldList(host);
 	}
 
-	// 字段开关表：第 1 行起、两列 × 四行，每格 [开关][上移][下移]；数组顺序就是 HUD 上的显示顺序
-	private void buildFieldGrid(ConfigPanel.Host host)
+	// 字段列表：左列一行一个字段，行的样子交给原版按钮（置灰 = 不在 HUD 上显示）
+	// 行序就是 HUD 上的显示顺序：单击切换显示、按住上下拖换序（见 FieldButton）
+	private void buildFieldList(ConfigPanel.Host host)
 	{
 		UiSettings.Hud hud = UiSettings.hud();
-		int top = rowY(1);
-		int cellSizeW = Math.max(110, (host.width() - EDGE * 2 - 12) / 2);
+		int listSizeW = contentListSizeW(host.width());
 
-		for (int index = 0; index < hud.fields.size(); index++)
+		for (int i = 0; i < hud.fields.size(); i++)
 		{
-			int line = index / 2;
-			if (!fits(1 + line))
+			// 第 0 行是排版，字段从第 1 行起；窗口太矮就整行不排（状态行会提示）
+			if (!fits(1 + i))
 			{
 				crowded = true;
 				break;
 			}
 
-			UiSettings.Field field = hud.fields.get(index);
-			int posY = top + line * rowSizeH;
-			int posX = EDGE + (index % 2) * (cellSizeW + 12);
+			UiSettings.Field field = hud.fields.get(i);
+			final int fieldIndex = i;
 
-			// lambda 里要用下标：循环变量本身不是 effectively final，先接一个局部量
-			int fieldIndex = index;
-
-			host.add(button(posX, posY, cellSizeW - 40, Component.literal(fieldLabel(field)), () ->
+			Button row = Button.builder(Component.literal(UiSettings.fieldName(field.key)), b ->
 					{
 						field.enabled = !field.enabled;
 						markDirty();
-					}));
-			host.add(button(posX + cellSizeW - 36, posY, 16, Component.literal("↑"), () ->
-					{
-						hud.moveField(fieldIndex, -1);
-						markDirty();
-					}));
-			host.add(button(posX + cellSizeW - 18, posY, 16, Component.literal("↓"), () ->
-					{
-						hud.moveField(fieldIndex, 1);
-						markDirty();
-					}));
+						rebuildLater();
+					})
+					.pos(EDGE, rowY(1 + i)).size(listSizeW, ctrlHeight())
+					.build(builder -> new FieldButton(builder, fieldIndex));
 
-			rows.add(new Row(null, null, null, posY, null));
+			// 不显示 = 原版的置灰外观；点击由 FieldButton 自己接管，所以灰着也点得回来
+			row.active = field.enabled;
+			host.add(row);
 		}
 	}
 
@@ -348,7 +447,7 @@ public class UiPanel
 					tintDraft = UiSettings.rgbHex(preview.tint);
 					markDirty();
 				}));
-		addRow(0, "tint", tintControls, null, () -> preview.tint);
+		addRow(0, "tint", tintControls, () -> preview.tint);
 
 		// 1 不透明度
 		addRow(1, "alpha", List.of(new Slider(CTRL_X, rowY(1), 160, ctrlHeight(), 0.0D, 255.0D, 1.0D, preview.alpha,
@@ -357,7 +456,7 @@ public class UiPanel
 					preview.alpha = (int) Math.round(v);
 					markDirty();
 				},
-				v -> Component.literal(Math.round(v / 255.0D * 100.0D) + "%"))), null);
+				v -> Component.literal(Math.round(v / 255.0D * 100.0D) + "%"))));
 
 		// 2 方块纹理显示度：0 = 纯色投影，1 = 完整的方块贴图
 		addRow(2, "mix", List.of(new Slider(CTRL_X, rowY(2), 160, ctrlHeight(), 0.0D, 1.0D, 0.01D, preview.textureMix,
@@ -366,7 +465,7 @@ public class UiPanel
 					preview.textureMix = v;
 					markDirty();
 				},
-				v -> Component.literal(Math.round(v * 100.0D) + "%"))), null);
+				v -> Component.literal(Math.round(v * 100.0D) + "%"))));
 	}
 
 	// 底部：保存 / 重载 / 重置
@@ -385,44 +484,99 @@ public class UiPanel
 		ConfigPanel.layoutActions(host, actions, host.height() - ACTION_Y_OFFSET, limit);
 	}
 
-	// ---- render 分块 ----
+	// render 分块
 
-	// 设置行：名称在左列，值紧跟本行最后一个控件
-	private void drawRows(GuiGraphics gfx, int screenWidth)
+	// 设置行：行名画在左列
+	private void drawRows(GuiGraphics gfx)
 	{
 		Font font = Minecraft.getInstance().font;
-		int valueRight = screenWidth - EDGE;
 
 		for (Row row : rows)
 		{
-			if (row.labelKey() != null)
-			{
-				// 颜色行的行名就用当前颜色画：改没改、改成什么样，行名上直接看得见
-				int color = row.labelColor() != null ? row.labelColor().getAsInt() : 0xAAAAAA;
-				gfx.drawString(font, Component.translatable(P + "row." + row.labelKey()).getString(),
-						EDGE, row.posY() + 4, color);
-			}
-
-			if (row.value() == null) continue;
-
-			String text = row.value().get();
-			if (text == null || text.isEmpty()) continue;
-
-			// 值紧跟在本行最后一个控件右边（例如偏移的数字就在 Y+ 旁边），不拉到屏幕最右
-			int controlsRight = EDGE;
-			if (row.controls() != null)
-			{
-				for (AbstractWidget widget : row.controls())
-				{
-					controlsRight = Math.max(controlsRight, widget.getX() + widget.getWidth());
-				}
-			}
-
-			// 窗口太窄时干脆不画，别顶到/盖住别的东西
-			if (controlsRight + 10 + font.width(text) > valueRight) continue;
-
-			gfx.drawString(font, text, controlsRight + 10, row.posY() + 4, 0x55FF55);
+			// 颜色行的行名就用当前颜色画：改没改、改成什么样，行名上直接看得见
+			int color = row.labelColor() != null ? row.labelColor().getAsInt() : 0xAAAAAA;
+			gfx.drawString(font, Component.translatable(P + "row." + row.labelKey()).getString(),
+					EDGE, row.posY() + 4, color);
 		}
+	}
+
+	// 外观页：按当前偏移把真实 HUD 画出来，外加一圈可拖动的框
+	// 拖动中偏黄、悬停偏白、平时半透明：让玩家看出这块可以直接拖
+	private void drawHudBox(GuiGraphics gfx, int mouseX, int mouseY, int screenWidth, int screenHeight)
+	{
+		Minecraft mc = Minecraft.getInstance();
+		UiSettings.Hud hud = UiSettings.hud();
+		List<String> lines = HudRenderer.lines(mc, hud);
+		float[] bounds = HudRenderer.bounds(mc.font, hud, lines, screenWidth, screenHeight);
+		if (bounds == null) return;
+
+		int boxPosX1 = (int) bounds[0] - 2;
+		int boxPosY1 = (int) bounds[1] - 2;
+		int boxPosX2 = (int) (bounds[0] + bounds[2]) + 2;
+		int boxPosY2 = (int) (bounds[1] + bounds[3]) + 2;
+
+		boolean hover = HudRenderer.contains(bounds, mouseX, mouseY);
+
+		gfx.fill(boxPosX1, boxPosY1, boxPosX2, boxPosY2,
+				hudDragging ? 0x60FFFF55 : (hover ? 0x40FFFFFF : 0x20FFFFFF));
+		gfx.renderOutline(boxPosX1, boxPosY1, boxPosX2 - boxPosX1, boxPosY2 - boxPosY1, 0xFFFFFFFF);
+
+		// 内容照原样画：区域仍是整屏，与 HUD 在世界里同一套锚点，所以位置分毫不差
+		HudRenderer.draw(gfx, mc.font, hud, lines, 0, 0, screenWidth, screenHeight);
+	}
+
+	// 内容页右列：按当前字段顺序画一份 HUD 实时预览（画在 render 里，不占控件，也不会挡住左列的字段按钮）
+	private void drawContentPreview(GuiGraphics gfx, int screenWidth)
+	{
+		Minecraft mc = Minecraft.getInstance();
+		UiSettings.Hud hud = UiSettings.hud();
+
+		int listSizeW = contentListSizeW(screenWidth);
+		int previewPosX = EDGE + listSizeW + 12;
+		int previewPosY = rowY(1);
+
+		// 预览框一直伸到右边界：关闭按钮在底部、预览框在它上面，不会叠
+		int previewSizeW = screenWidth - previewPosX - EDGE;
+		int previewSizeH = rowLimit - previewPosY;
+
+		// 窗口太窄 / 太矮就不画预览：左列字段列表与底部按钮优先
+		if (previewSizeW < 60 || previewSizeH < 32) return;
+
+		// 预览框从排版行下面开始：窗口窄时它的左沿会压到排版那两个按钮上
+		// 上沿只留 2：底板再往上画就会盖住排版行按钮的下边
+		gfx.fill(previewPosX - 4, previewPosY - 2, previewPosX + previewSizeW + 4,
+				previewPosY + previewSizeH + 4, 0x90000000);
+		gfx.renderOutline(previewPosX - 4, previewPosY - 2, previewSizeW + 8, previewSizeH + 6, 0x40FFFFFF);
+
+		List<String> lines = HudRenderer.lines(mc, hud);
+		if (lines.isEmpty())
+		{
+			gfx.drawCenteredString(mc.font, Component.translatable(P + "preview.empty").getString(),
+					previewPosX + previewSizeW / 2, previewPosY + previewSizeH / 2, 0xAAAAAA);
+			return;
+		}
+
+		// 预览用副本：固定左上对齐、偏移归零，其余外观照搬（否则锚点会把预览甩到预览框的另一角）
+		UiSettings.Hud preview = hud.copy();
+		preview.anchor = "top_left";
+		preview.offsetX = 0;
+		preview.offsetY = 0;
+
+		// 裁在预览框里：放大或某行特别长时不会画到左列的字段按钮上
+		gfx.enableScissor(previewPosX, previewPosY, previewPosX + previewSizeW, previewPosY + previewSizeH);
+		HudRenderer.draw(gfx, mc.font, preview, lines, previewPosX, previewPosY, previewSizeW, previewSizeH);
+		gfx.disableScissor();
+	}
+
+	// 内容页拖动中：只在落点画一条灰线，按钮外观不跟着变
+	private void drawFieldDrag(GuiGraphics gfx, int screenWidth)
+	{
+		if (dragFrom < 0 || dragFrom == dragTo) return;
+
+		int listSizeW = contentListSizeW(screenWidth);
+		int toPosY = rowY(1 + dragTo);
+		int linePosY = dragFrom < dragTo ? toPosY + ctrlHeight() : toPosY;
+		gfx.fill(EDGE, linePosY - 1, EDGE + listSizeW, linePosY + 1, 0xFFAAAAAA);
 	}
 
 	// 投影示意：四个方块按当前染色与透明度叠一层，纹理显示度越低纯色越重
@@ -488,7 +642,7 @@ public class UiPanel
 		gfx.drawString(font, shown, EDGE, posY, unsaved && message.isEmpty() ? 0xFFFF55 : 0x55FF55);
 	}
 
-	// ---- 操作 ----
+	// 操作
 
 	private void save()
 	{
@@ -504,19 +658,23 @@ public class UiPanel
 		rebuild();
 	}
 
-	// 重置本页：只恢复当前子页那一段设置
+	// 重置本页：只恢复当前子页管的那部分设置，另两页原样保留
+	// （外观页与内容页落在同一份 HUD 设置里，所以按项分而不是按段分）
 	private void resetPage()
 	{
 		if (!confirm("page")) return;
 
-		// 外观页与内容页都是 HUD，只有投影页单独一段
 		if (page == PAGE_PREVIEW)
 		{
 			UiSettings.resetPreview();
 		}
+		else if (page == PAGE_CONTENT)
+		{
+			UiSettings.resetHudContent();
+		}
 		else
 		{
-			UiSettings.resetHud();
+			UiSettings.resetHudAppearance();
 		}
 
 		finishReset("resetPage");
@@ -530,17 +688,18 @@ public class UiPanel
 	}
 
 	// 二次确认：第一次点只把按钮文案换成「确认重置」，3 秒内再点才真的重置
+	// 状态按当前子页那一格记：一页的「确认重置？」不会取消或触发别的页
 	private boolean confirm(String action)
 	{
 		long now = System.currentTimeMillis();
-		if (confirmAction.equals(action) && now <= confirmUntil)
+		if (action.equals(confirmAction[page]) && now <= confirmUntil[page])
 		{
-			confirmAction = "";
+			confirmAction[page] = null;
 			return true;
 		}
 
-		confirmAction = action;
-		confirmUntil = now + CONFIRM_MS;
+		confirmAction[page] = action;
+		confirmUntil[page] = now + CONFIRM_MS;
 		rebuild();
 		return false;
 	}
@@ -549,7 +708,7 @@ public class UiPanel
 	// 注意用的是 reset.page（按钮短文案），不是 resetPage（重置完成后的提示句）
 	private String confirmKey(String action)
 	{
-		boolean pending = confirmAction.equals(action) && System.currentTimeMillis() <= confirmUntil;
+		boolean pending = action.equals(confirmAction[page]) && System.currentTimeMillis() <= confirmUntil[page];
 		return P + (pending ? "confirm" : "reset.page");
 	}
 
@@ -587,7 +746,14 @@ public class UiPanel
 		host.rebuild();
 	}
 
-	// ---- 小工具 ----
+	// 延迟一帧再重建：控件正被 Screen 引用、正在收这次事件，就地重建会把它销毁在事件里
+	private void rebuildLater()
+	{
+		if (host == null) return;
+		Minecraft.getInstance().execute(host::rebuild);
+	}
+
+	// 小工具
 
 	// 本页排几行：行高按它自适应
 	private int rowsOnPage()
@@ -629,13 +795,12 @@ public class UiPanel
 		return rowTop + index * rowSizeH;
 	}
 
-	private void addRow(int index, String labelKey, List<? extends AbstractWidget> controls, Supplier<String> value)
+	private void addRow(int index, String labelKey, List<? extends AbstractWidget> controls)
 	{
-		addRow(index, labelKey, controls, value, null);
+		addRow(index, labelKey, controls, null);
 	}
 
-	private void addRow(int index, String labelKey, List<? extends AbstractWidget> controls, Supplier<String> value,
-			IntSupplier labelColor)
+	private void addRow(int index, String labelKey, List<? extends AbstractWidget> controls, IntSupplier labelColor)
 	{
 		if (!fits(index))
 		{
@@ -648,7 +813,7 @@ public class UiPanel
 		{
 			host.add(widget);
 		}
-		rows.add(new Row(labelKey, controls, value, rowY(index), labelColor));
+		rows.add(new Row(labelKey, rowY(index), labelColor));
 	}
 
 	private Button button(int posX, int posY, int sizeW, Component label, Runnable press)
@@ -662,19 +827,7 @@ public class UiPanel
 				.pos(posX, posY).size(sizeW, ctrlHeight()).build();
 	}
 
-	// 步进按钮：按住一次 ±10 像素
-	private int stepButton(List<AbstractWidget> into, int posX, int index, String label, Runnable change)
-	{
-		into.add(Button.builder(Component.literal(label), b ->
-				{
-					change.run();
-					markDirty();
-				})
-				.pos(posX, rowY(index)).size(34, ctrlHeight()).build());
-		return posX + 36;
-	}
-
-	// 十六进制颜色输入框：格式不对就保持当前颜色不动（值列会显示真正生效的颜色）
+	// 十六进制颜色输入框：格式不对就保持当前颜色不动（行名就是当前颜色的预览）
 	private EditBox colorField(int index, String value, Consumer<String> apply)
 	{
 		EditBox box = new EditBox(Minecraft.getInstance().font, CTRL_X, rowY(index), 88, ctrlHeight(),
@@ -686,9 +839,93 @@ public class UiPanel
 		return box;
 	}
 
-	private String fieldLabel(UiSettings.Field field)
+	// 内容页左列宽度：字段名放得下就行，窗口再窄也留 120；窄一点右列预览才够宽
+	private static int contentListSizeW(int screenWidth)
 	{
-		return (field.enabled ? "\u2714 " : "\u2718 ") + UiSettings.fieldName(field.key);
+		return Math.max(120, screenWidth / 4);
+	}
+
+	// 字段行按钮：外观走原版按钮，但「不显示」只置灰、不失去点击
+	// 原版按钮禁用了就不收点击，这里自己接管：单击切换显示（onPress），按住上下拖换序
+	private class FieldButton extends Button
+	{
+		private final int index;
+		private double pressMouseY;
+		private boolean dragged;
+
+		private FieldButton(Button.Builder builder, int index)
+		{
+			super(builder);
+			this.index = index;
+		}
+
+		@Override
+		public boolean isHoveredOrFocused()
+		{
+			// 原版贴图只认这个状态：恒定 false = 只用「普通 / 禁用」两张贴图，悬停和点击都不换样子
+			return false;
+		}
+
+		@Override
+		public boolean mouseClicked(double mouseX, double mouseY, int button)
+		{
+			// 不看 active：置灰只是外观，按钮本身必须还能点（原版 isMouseOver / clicked 都会看 active）
+			if (button != 0 || mouseX < getX() || mouseY < getY()
+					|| mouseX >= getRight() || mouseY >= getBottom()) return false;
+
+			pressMouseY = mouseY;
+			dragged = false;
+			dragFrom = index;
+			dragTo = index;
+			return true;
+		}
+
+		@Override
+		public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY)
+		{
+			if (dragFrom != index || button != 0) return false;
+
+			// 手抖几像素不算拖动：没超过阈值就一直按「普通点击」算
+			if (!dragged && Math.abs(mouseY - pressMouseY) < DRAG_THRESHOLD) return true;
+			dragged = true;
+
+			// 鼠标 y → 落点下标：以第一行顶为基准，夹在 [0, size-1]（拖动中不重建，size 稳定）
+			int target = (int) Math.floor((mouseY - rowY(1)) / (double) rowSizeH);
+			dragTo = Mth.clamp(target, 0, UiSettings.hud().fields.size() - 1);
+			return true;
+		}
+
+		@Override
+		public boolean mouseReleased(double mouseX, double mouseY, int button)
+		{
+			if (dragFrom != index || button != 0) return false;
+
+			int from = dragFrom;
+			int to = dragTo;
+			boolean moved = dragged;
+			dragged = false;
+			dragFrom = -1;
+			dragTo = -1;
+
+			if (!moved)
+			{
+				// 单击：走原版按钮的点击音效与 onPress（字段的显示开关就在 onPress 里）
+				playDownSound(Minecraft.getInstance().getSoundManager());
+				onPress();
+				return true;
+			}
+
+			// 拖回原位就不动顺序，也不用重建
+			List<UiSettings.Field> fields = UiSettings.hud().fields;
+			if (from == to || from < 0 || from >= fields.size() || to < 0) return true;
+
+			// 先取出再插回：remove 之后 size 已经 -1，落点按剩下的长度重新夹一次
+			UiSettings.Field movedField = fields.remove(from);
+			fields.add(Mth.clamp(to, 0, fields.size()), movedField);
+			markDirty();
+			rebuildLater();
+			return true;
+		}
 	}
 
 	// 通用滑块：归一化后交给原版 AbstractSliderButton，标签与写回由调用方给

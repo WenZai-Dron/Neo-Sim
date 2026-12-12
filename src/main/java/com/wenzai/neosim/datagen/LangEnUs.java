@@ -158,8 +158,6 @@ public class LangEnUs extends LanguageProvider
 		add("gui.neosim.ui.status.crowded","Window too short - some settings are hidden. Enlarge the window or lower the GUI scale");
 		add("gui.neosim.ui.on","On");
 		add("gui.neosim.ui.off","Off");
-		add("gui.neosim.ui.row.anchor","Position");
-		add("gui.neosim.ui.row.offset","Offset");
 		add("gui.neosim.ui.row.scale","Size");
 		add("gui.neosim.ui.row.color","Text color");
 		add("gui.neosim.ui.row.layout","Layout");
@@ -169,15 +167,6 @@ public class LangEnUs extends LanguageProvider
 		add("gui.neosim.ui.row.mix","Block texture amount");
 		add("gui.neosim.ui.layout.single","One line");
 		add("gui.neosim.ui.layout.multi","Multi-line");
-		add("gui.neosim.ui.anchor.top_left","Top-left");
-		add("gui.neosim.ui.anchor.top_center","Top-center");
-		add("gui.neosim.ui.anchor.top_right","Top-right");
-		add("gui.neosim.ui.anchor.middle_left","Middle-left");
-		add("gui.neosim.ui.anchor.middle_center","Center");
-		add("gui.neosim.ui.anchor.middle_right","Middle-right");
-		add("gui.neosim.ui.anchor.bottom_left","Bottom-left");
-		add("gui.neosim.ui.anchor.bottom_center","Bottom-center");
-		add("gui.neosim.ui.anchor.bottom_right","Bottom-right");
 		add("gui.neosim.ui.separator.0","Dash (\" - \")");
 		add("gui.neosim.ui.separator.1","Bar (\" | \")");
 		add("gui.neosim.ui.separator.2","Space");
@@ -190,6 +179,7 @@ public class LangEnUs extends LanguageProvider
 		add("gui.neosim.ui.field.credit","Credit");
 		add("gui.neosim.ui.field.mode","Mode");
 		add("gui.neosim.ui.preview.hint2","Lower texture amount makes cutout blocks (leaves etc.) more solid");
+		add("gui.neosim.ui.preview.empty","Nothing to preview");
 		add("gui.neosim.ui.save","Save");
 		add("gui.neosim.ui.reload","Reload");
 		add("gui.neosim.ui.reset.page","Reset");
